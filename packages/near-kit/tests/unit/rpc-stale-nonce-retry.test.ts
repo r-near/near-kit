@@ -6,8 +6,10 @@
  * cache recovery.
  */
 
+import { base64 } from "@scure/base"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { RpcClient } from "../../src/core/rpc/rpc.js"
+import { SignedTransactionSchema } from "../../src/core/schema.js"
 import { TransactionBuilder } from "../../src/core/transaction.js"
 import { InvalidNonceError } from "../../src/errors/index.js"
 import { InMemoryKeyStore } from "../../src/keys/index.js"
@@ -280,7 +282,9 @@ describe("RpcClient stale InvalidNonce retry behavior (#250)", () => {
     await keyStore.add(accountId, keyPair)
     const signSpy = vi.spyOn(keyPair, "sign")
 
+    const chainNonce = 15
     const submittedPayloads: string[] = []
+    const submittedNonces: bigint[] = []
     global.fetch = vi.fn(async (_url, init) => {
       const body = JSON.parse(String(init?.body))
       if (
@@ -298,10 +302,16 @@ describe("RpcClient stale InvalidNonce retry behavior (#250)", () => {
         return rpcResult(body.id, mockBlockView())
       }
       if (body.method === "send_tx") {
-        submittedPayloads.push(body.params.signed_tx_base64)
-        if (submittedPayloads.length === 1) {
-          // Chain advanced to 15, so nonce 11 is stale (11 <= 15)
-          return invalidNonceRpcError(body.id, 11, 15)
+        const payload = body.params.signed_tx_base64 as string
+        submittedPayloads.push(payload)
+        const decoded = SignedTransactionSchema.deserialize(
+          base64.decode(payload),
+        )
+        const txNonce = decoded.transaction.nonce
+        submittedNonces.push(txNonce)
+        if (txNonce <= BigInt(chainNonce)) {
+          // Chain advanced to 15, so any nonce <= 15 is stale
+          return invalidNonceRpcError(body.id, Number(txNonce), chainNonce)
         }
         return rpcResult(body.id, successOutcome())
       }
@@ -318,9 +328,11 @@ describe("RpcClient stale InvalidNonce retry behavior (#250)", () => {
     const result = await builder.transfer("bob.near", "1 NEAR").send()
     expect(result).toBeDefined()
 
-    // 1st send_tx (nonce 11) failed fast (not retried 4x), 2nd send_tx (nonce 16) succeeded
+    // 1st send_tx (nonce 11) failed fast (not retried 4x), 2nd send_tx (rebuilt nonce > 15) succeeded
     expect(submittedPayloads).toHaveLength(2)
-    expect(submittedPayloads[0]).not.toBe(submittedPayloads[1])
+    expect(submittedNonces).toHaveLength(2)
+    expect(submittedNonces[0]).toBe(11n)
+    expect(submittedNonces[1]).toBeGreaterThan(BigInt(chainNonce))
     expect(signSpy).toHaveBeenCalledTimes(2)
   })
 
