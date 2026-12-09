@@ -349,6 +349,29 @@ export class MlDsa65KeyPair implements KeyPair {
     }
   }
 
+  /**
+   * Sign a message according to NEP-413 specification.
+   *
+   * @param accountId - The NEAR account ID that owns this key
+   * @param params - Message signing parameters (message, recipient, nonce)
+   * @returns Signed message with account ID, public key, and base64-encoded signature
+   *
+   * @see https://github.com/near/NEPs/blob/master/neps/nep-0413.md
+   */
+  signNep413Message(
+    accountId: string,
+    params: SignMessageParams,
+  ): SignedMessage {
+    const hash = serializeNep413Message(params)
+    const signature = ml_dsa65.sign(hash, this.privateKey)
+
+    return {
+      accountId,
+      publicKey: this.publicKey.toString(),
+      signature: base64.encode(signature),
+    }
+  }
+
   static fromRandom(): MlDsa65KeyPair {
     const seed = new Uint8Array(ML_DSA_65_SEED_LENGTH)
     crypto.getRandomValues(seed)
