@@ -8,6 +8,11 @@
 
 import { base58 } from "@scure/base"
 import { parseCodeHash } from "../utils/state-init.js"
+import {
+  type PublicKeyLike,
+  serializeUniversalStateInit,
+  type UniversalStateInit,
+} from "../utils/universal-state-init.js"
 import type {
   AccessKeyPermissionBorsh,
   AddKeyAction,
@@ -28,6 +33,7 @@ import type {
   TransactionNonceBorsh,
   TransferAction,
   TransferToGasKeyAction,
+  UniversalStateInitAction,
   UseGlobalContractAction,
   WithdrawFromGasKeyAction,
 } from "./schema.js"
@@ -588,6 +594,75 @@ export function stateInit(
         },
       },
       deposit: options.deposit,
+    },
+  }
+}
+
+// ==================== NEP-655 Universal Account Actions ====================
+
+/**
+ * Options for creating a {@link UniversalStateInitAction}.
+ *
+ * Pass either raw/pre-built `stateInit` bytes (carried verbatim so opaque or
+ * future-version payloads keep their exact derived `0u` account ID) or
+ * structured V1 fields (`code`, `data`, `accessKeys`).
+ */
+export type UniversalStateInitActionOptions =
+  | {
+      /**
+       * Raw Borsh `UniversalStateInit` bytes (carried verbatim) or a
+       * {@link UniversalStateInit} object (encoded canonically).
+       */
+      stateInit: Uint8Array | UniversalStateInit
+      /**
+       * Amount to attach for storage staking (in yoctoNEAR). Defaults to `0n`.
+       */
+      deposit?: bigint
+    }
+  | {
+      stateInit?: never
+      /**
+       * Optional global contract reference (by code hash or publisher account ID).
+       */
+      code?: { codeHash: string | Uint8Array } | { accountId: string }
+      /**
+       * Optional initial storage entries (raw bytes). Sorted bytewise on encoding.
+       */
+      data?:
+        | Map<Uint8Array, Uint8Array>
+        | Iterable<readonly [Uint8Array, Uint8Array]>
+      /**
+       * Optional initial full-access keys or handles. Full ML-DSA-65 keys are
+       * automatically hashed into `ml-dsa-65-hash:` handles.
+       */
+      accessKeys?: Iterable<PublicKeyLike>
+      /**
+       * Amount to attach for storage staking (in yoctoNEAR). Defaults to `0n`.
+       */
+      deposit?: bigint
+    }
+
+/**
+ * Create a `UniversalStateInit` action (NEP-655, protocol v88 / NEAR 2.14) to
+ * initialize a `0u` universal account.
+ *
+ * The transaction receiver must equal the account ID derived from the carried
+ * `stateInit` bytes via {@link deriveUniversalAccountId}.
+ */
+export function universalStateInit(
+  options: UniversalStateInitActionOptions = {},
+): UniversalStateInitAction {
+  const bytes =
+    "stateInit" in options && options.stateInit !== undefined
+      ? options.stateInit instanceof Uint8Array
+        ? options.stateInit
+        : serializeUniversalStateInit(options.stateInit)
+      : serializeUniversalStateInit(options)
+
+  return {
+    universalStateInit: {
+      stateInit: bytes,
+      deposit: options.deposit ?? 0n,
     },
   }
 }

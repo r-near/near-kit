@@ -30,4 +30,6 @@ export {
   type PrivateKeyString,
   PublicKeySchema,
   type PublicKeyString,
+  type UniversalAccountId,
+  UniversalAccountIdSchema,
 } from "../utils/validation.js"

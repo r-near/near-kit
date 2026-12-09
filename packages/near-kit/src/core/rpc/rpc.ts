@@ -13,6 +13,11 @@ import {
   createStateInit,
   type StateInitOptions,
 } from "../../utils/state-init.js"
+import {
+  serializeUniversalStateInit,
+  type UniversalStateInit,
+  type UniversalStateInitOptions,
+} from "../../utils/universal-state-init.js"
 import type { BlockReference, RpcRetryConfigInput } from "../config-schemas.js"
 import {
   EXTERNAL_CALL_METHOD_NAME,
@@ -113,9 +118,14 @@ export interface RpcRetryConfig {
  * already has its state, the call runs as if this were installed.
  *
  * - A deterministic (`0s`) account's NEP-616 state init, as {@link StateInitOptions}.
- * - `{ universal }`: the raw bytes of a universal (`0u`) account's `UniversalStateInit`.
+ * - `{ universal }`: a universal (`0u`) account's `UniversalStateInit` as raw
+ *   Borsh bytes, a {@link UniversalStateInit}, or {@link UniversalStateInitOptions}.
  */
-export type ViewStateInit = StateInitOptions | { universal: Uint8Array }
+export type ViewStateInit =
+  | StateInitOptions
+  | {
+      universal: Uint8Array | UniversalStateInit | UniversalStateInitOptions
+    }
 
 /**
  * Options of a view function call.
@@ -132,7 +142,11 @@ export type ViewFunctionOptions = BlockReference & {
  */
 export function encodeViewStateInit(stateInit: ViewStateInit): unknown {
   if ("universal" in stateInit) {
-    return { universal: base64.encode(stateInit.universal) }
+    const bytes =
+      stateInit.universal instanceof Uint8Array
+        ? stateInit.universal
+        : serializeUniversalStateInit(stateInit.universal)
+    return { universal: base64.encode(bytes) }
   }
   const { code, data } = createStateInit(stateInit)
   const entries = [...data.entries()]

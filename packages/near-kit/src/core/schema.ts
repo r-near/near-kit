@@ -336,6 +336,19 @@ const DeterministicStateInitSchema = b.struct({
   deposit: b.u128(),
 })
 
+// ==================== NEP-655 Universal Account (UniversalStateInit) Actions ====================
+
+/**
+ * UniversalStateInit action (NEP-655, protocol v88 / NEAR 2.14).
+ *
+ * Carries raw Borsh-encoded `UniversalStateInit` bytes verbatim (length-prefixed
+ * on the wire as nearcore's `RawStateInit`) together with a storage deposit.
+ */
+export const UniversalStateInitSchema = b.struct({
+  stateInit: b.bytes(),
+  deposit: b.u128(),
+})
+
 // ==================== Transaction Nonce / Mode (NEAR 2.13) ====================
 //
 // Defined here (ahead of the action/delegate schemas) because DelegateActionV2
@@ -396,17 +409,21 @@ const ClassicActionsSchema = b.enum({
   deterministicStateInit: DeterministicStateInitSchema,
   transferToGasKey: TransferToGasKeySchema,
   withdrawFromGasKey: WithdrawFromGasKeySchema,
+  // Slot 14 = Action::DelegateV2. Placeholder for discriminant alignment only;
+  // nested delegate actions are forbidden, so this is never serialized.
+  delegateV2Placeholder: CreateAccountSchema,
+  universalStateInit: UniversalStateInitSchema,
 })
 
 /**
  * ClassicAction type - actions that can be used within a DelegateAction.
  *
- * Excludes the `delegatePlaceholder` (discriminant-alignment-only) variant so
- * callers cannot construct a nested delegate action, which the protocol forbids.
+ * Excludes the placeholder (discriminant-alignment-only) variants so callers
+ * cannot construct a nested delegate action, which the protocol forbids.
  */
 export type ClassicAction = Exclude<
   b.infer<typeof ClassicActionsSchema>,
-  { delegatePlaceholder: unknown }
+  { delegatePlaceholder: unknown } | { delegateV2Placeholder: unknown }
 >
 
 /**
@@ -469,6 +486,9 @@ const NonDelegateActionSchema = b.enum({
   deterministicStateInit: DeterministicStateInitSchema,
   transferToGasKey: TransferToGasKeySchema,
   withdrawFromGasKey: WithdrawFromGasKeySchema,
+  // Slot 14 = Action::DelegateV2. Placeholder for discriminant alignment only.
+  delegateV2Placeholder: CreateAccountSchema,
+  universalStateInit: UniversalStateInitSchema,
 })
 
 /**
@@ -514,7 +534,7 @@ const VersionedSignedDelegateActionSchema = b.struct({
  */
 export type NonDelegateActionBorsh = Exclude<
   b.infer<typeof NonDelegateActionSchema>,
-  { delegatePlaceholder: unknown }
+  { delegatePlaceholder: unknown } | { delegateV2Placeholder: unknown }
 >
 export type DelegateActionV2Borsh = b.infer<typeof DelegateActionV2Schema>
 export type VersionedSignedDelegateActionBorsh = b.infer<
@@ -539,6 +559,7 @@ export type VersionedSignedDelegateActionBorsh = b.infer<
  * 12 = TransferToGasKey (protocol v85 / NEAR 2.13)
  * 13 = WithdrawFromGasKey (protocol v85 / NEAR 2.13)
  * 14 = DelegateV2 (protocol v85 / NEAR 2.13)
+ * 15 = UniversalStateInit (NEP-655, protocol v88 / NEAR 2.14)
  */
 export const ActionSchema = b.enum({
   createAccount: CreateAccountSchema,
@@ -556,6 +577,7 @@ export const ActionSchema = b.enum({
   transferToGasKey: TransferToGasKeySchema,
   withdrawFromGasKey: WithdrawFromGasKeySchema,
   delegateV2: VersionedSignedDelegateActionSchema,
+  universalStateInit: UniversalStateInitSchema,
 })
 
 /**
@@ -601,6 +623,9 @@ export type WithdrawFromGasKeyAction = {
 }
 export type DelegateV2Action = {
   delegateV2: b.infer<typeof VersionedSignedDelegateActionSchema>
+}
+export type UniversalStateInitAction = {
+  universalStateInit: b.infer<typeof UniversalStateInitSchema>
 }
 
 // Export StateInit types for NEP-616

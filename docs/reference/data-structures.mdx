@@ -175,3 +175,55 @@ verifyDeterministicAccountId("0s123...", {
 ```
 
 See [Global Contracts](/in-depth/global-contracts#3-deterministic-account-ids-nep-616).
+
+### Universal Account IDs (NEP-655)
+
+#### `deriveUniversalAccountId(input)`
+
+Computes a `0u` universal account ID: `"0u" + lowercase_crockford_base32(sha3_256(borsh(UniversalStateInit)))`.
+
+Accepts a public key or `ml-dsa-65-hash:` handle (for a key-only universal account), a general `{ code?, data?, accessKeys? }` state init, or raw Borsh `Uint8Array` bytes (hashed verbatim).
+
+```typescript
+import {
+  deriveUniversalAccountId,
+  MlDsa65KeyPair,
+} from "near-kit";
+
+// Key-only universal account (ML-DSA-65 keys are hashed to ml-dsa-65-hash: automatically)
+const key = MlDsa65KeyPair.fromRandom();
+const accountId = deriveUniversalAccountId(key.publicKey);
+// => "0u..." (54 characters)
+
+// General UniversalStateInit (code + data + access keys)
+const contractAccountId = deriveUniversalAccountId({
+  code: { accountId: "wallet.near" },
+  data: new Map([[new TextEncoder().encode("owner"), new TextEncoder().encode("alice.near")]]),
+  accessKeys: [key.publicKey],
+});
+```
+
+#### `isUniversalAccountId(accountId)`
+
+Checks whether an account ID is a valid `0u` universal account ID (`0u` followed by 52 lowercase Crockford Base32 symbols ending in `0` or `g`).
+
+```typescript
+isUniversalAccountId("0u000g40r40m30e209185gr38e1w8124gk2gahc5rr34d1p70x3rfg"); // true
+isUniversalAccountId("alice.near"); // false
+```
+
+#### `verifyUniversalAccountId(accountId, input)`
+
+Verifies that an account ID matches the expected universal (`0u`) derivation.
+
+```typescript
+verifyUniversalAccountId(accountId, key.publicKey); // true
+```
+
+#### `serializeUniversalStateInit(stateInit)` / `decodeUniversalStateInit(bytes, options?)`
+
+Encodes a `UniversalStateInit` to canonical V1 Borsh bytes and decodes raw bytes back into structured fields. `decodeUniversalStateInit` enforces canonical encoding by default (`{ strict: true }`); pass `{ strict: false }` for lenient inspection.
+
+#### `toPublicKeyHandle(key)`
+
+Converts an `ed25519:`, `secp256k1:`, `ml-dsa-65:`, or `ml-dsa-65-hash:` key or handle into its compact on-trie `PublicKeyHandle`. Full ML-DSA-65 public keys are hashed with `SHA3-256("near:ml-dsa-65-pubkey-hash:v1" || publicKey)`.
