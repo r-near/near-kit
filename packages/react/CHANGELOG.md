@@ -1,5 +1,13 @@
 # @near-kit/react
 
+## 0.21.0-rc.1
+
+### Patch Changes
+
+- Updated dependencies [016d8cd]
+- Updated dependencies [a113d30]
+  - near-kit@0.21.0-rc.1
+
 ## 0.21.0-rc.0
 
 ### Patch Changes

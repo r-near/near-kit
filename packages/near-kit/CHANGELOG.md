@@ -1,5 +1,20 @@
 # near-kit
 
+## 0.21.0-rc.1
+
+### Minor Changes
+
+- 016d8cd: Support ML-DSA-65 and Secp256k1 keys in NEP-413 message signing and verification:
+
+  - Add `MlDsa65KeyPair.signNep413Message()`, enabling `near.signMessage()` for ML-DSA-65 keys (both 32-byte seeds and 4032-byte raw expanded secret keys).
+  - Update `verifyNep413Signature()` to verify Ed25519, Secp256k1, and ML-DSA-65 signatures across base64, curve-prefixed base58 (`ed25519:`, `secp256k1:`, `ml-dsa-65:`), and unprefixed base58 formats, rejecting mismatched curve prefixes and malformed signature lengths cleanly.
+
+- a113d30: Add NEP-655 universal account (`0u`) derivation helpers and `UniversalStateInit` action support:
+
+  - Export `deriveUniversalAccountId`, `verifyUniversalAccountId`, `isUniversalAccountId`, `createUniversalStateInit`, `serializeUniversalStateInit`, `decodeUniversalStateInit`, `toPublicKeyHandle`, and `UniversalAccountIdSchema` (from `near-kit/schemas`).
+  - Add `Action::UniversalStateInit` (discriminant `15`) Borsh schema, `actions.universalStateInit()`, `TransactionBuilder.universalStateInit()`, RPC `ActionSchema` support, and automatic `bootstrap_nonce + 1` resolution for self-signed universal account bootstrapping.
+  - Allow `ViewStateInit` (`{ universal }`) to accept structured `UniversalStateInit` options in addition to raw Borsh bytes.
+
 ## 0.21.0-rc.0
 
 ### Minor Changes

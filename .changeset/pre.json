@@ -10,8 +10,10 @@
     "deprecate-delegate-v2",
     "explicit-transaction-nonce",
     "export-transaction-errors",
+    "mldsa-nep413",
     "nearcore-2.14.0",
     "nearcore-2.15-external-calls",
-    "transfer-to-universal-account-not-allowed"
+    "transfer-to-universal-account-not-allowed",
+    "universal-state-init"
   ]
 }
