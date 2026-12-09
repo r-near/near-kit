@@ -125,6 +125,51 @@ near.transaction(signerId: string)
 
     See [Global Contracts](/in-depth/global-contracts) for more details.
   </Accordion>
+
+  <Accordion title=".universalStateInit(options?)">
+    Initializes a `0u` universal account (NEP-655, nearcore 2.14+). The transaction receiver is automatically set to the derived `0u` account ID.
+
+    Accepts either structured V1 fields (`code`, `data`, `accessKeys`) or pre-encoded raw Borsh bytes (`stateInit`, carried verbatim). Full ML-DSA-65 public keys in `accessKeys` are automatically hashed into `ml-dsa-65-hash:` handles.
+
+    Requires a local signer (`privateKey`, `keyStore`, or custom `signer`); browser wallet adapters such as `fromNearConnect()` do not support `UniversalStateInit` yet.
+
+    <ResponseField name="options" type="object">
+      <Expandable title="properties">
+        <ResponseField name="code" type="object">
+          Optional global contract reference: `{ accountId: string }` or `{ codeHash: string | Uint8Array }`. Omit for a key-only universal account.
+        </ResponseField>
+        <ResponseField name="data" type="Map<Uint8Array, Uint8Array> | Iterable<[Uint8Array, Uint8Array]>">
+          Optional initial storage entries. Sorted bytewise on encoding; duplicate byte keys are rejected.
+        </ResponseField>
+        <ResponseField name="accessKeys" type="Iterable<PublicKeyLike>">
+          Optional initial full-access keys or handles (`ed25519:`, `secp256k1:`, `ml-dsa-65:`, `ml-dsa-65-hash:`). Sorted and deduplicated canonically.
+        </ResponseField>
+        <ResponseField name="stateInit" type="Uint8Array | UniversalStateInit">
+          Raw Borsh `UniversalStateInit` bytes (carried verbatim without re-encoding) or a built `UniversalStateInit` object. Mutually exclusive with `code`, `data`, and `accessKeys`.
+        </ResponseField>
+        <ResponseField name="deposit" type="Amount" default='"0 yocto"'>
+          Storage staking deposit (unused excess is refunded to the sender). Chain `.transfer(accountId, ...)` to fund liquid balance.
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+
+    ```typescript
+    import { deriveUniversalAccountId, MlDsa65KeyPair } from "near-kit";
+
+    const key = MlDsa65KeyPair.fromRandom();
+    const accountId = deriveUniversalAccountId(key.publicKey);
+
+    // Initialize and fund a key-only 0u account
+    await near
+      .transaction("sponsor.near")
+      .universalStateInit({
+        accessKeys: [key.publicKey],
+        deposit: "0.1 NEAR",
+      })
+      .transfer(accountId, "2 NEAR")
+      .send();
+    ```
+  </Accordion>
 </AccordionGroup>
 
 ## Account Management

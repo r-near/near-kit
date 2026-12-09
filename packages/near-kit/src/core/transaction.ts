@@ -33,12 +33,22 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 import { base58 } from "@scure/base"
 import {
+  AccessKeyDoesNotExistError,
   InvalidKeyError,
   InvalidNonceError,
   NearError,
+  UninitializedAccountError,
 } from "../errors/index.js"
 import { parseKey, parsePublicKey } from "../utils/key.js"
 import { deriveAccountId } from "../utils/state-init.js"
+import {
+  decodeUniversalStateInit,
+  deriveUniversalAccountId,
+  type PublicKeyHandle,
+  type PublicKeyLike,
+  toPublicKeyHandle,
+  type UniversalStateInit,
+} from "../utils/universal-state-init.js"
 import {
   type Amount,
   type Gas,
@@ -163,6 +173,44 @@ export type DelegateV2ActionResult<
 }
 
 /**
+ * Options for {@link TransactionBuilder.universalStateInit}.
+ */
+export type UniversalStateInitBuilderOptions =
+  | {
+      /**
+       * Raw Borsh `UniversalStateInit` bytes (carried verbatim) or a
+       * {@link UniversalStateInit} object (encoded canonically).
+       */
+      stateInit: Uint8Array | UniversalStateInit
+      /**
+       * Optional deposit for storage staking (e.g. `"0.1 NEAR"`). Defaults to `"0 yocto"`.
+       */
+      deposit?: Amount
+    }
+  | {
+      stateInit?: never
+      /**
+       * Optional global contract reference (by code hash or publisher account ID).
+       */
+      code?: { codeHash: string | Uint8Array } | { accountId: string }
+      /**
+       * Optional initial storage entries (raw bytes). Sorted bytewise on encoding.
+       */
+      data?:
+        | Map<Uint8Array, Uint8Array>
+        | Iterable<readonly [Uint8Array, Uint8Array]>
+      /**
+       * Optional initial full-access keys or handles. Full ML-DSA-65 keys are
+       * automatically hashed into `ml-dsa-65-hash:` handles.
+       */
+      accessKeys?: Iterable<PublicKeyLike>
+      /**
+       * Optional deposit for storage staking (e.g. `"0.1 NEAR"`). Defaults to `"0 yocto"`.
+       */
+      deposit?: Amount
+    }
+
+/**
  * Compare two public keys for byte-level equality.
  * @internal
  */
@@ -253,6 +301,11 @@ export class TransactionBuilder {
      * When present, `serialize()` / `send()` use these bytes directly.
      */
     serialized?: Uint8Array
+    /**
+     * Whether signing resolved the nonce from an uninitialized universal
+     * account's `bootstrap_nonce` instead of {@link NonceManager}.
+     */
+    usedBootstrapNonce?: boolean
   }
   /**
    * Gas-key nonce index for this transaction. When set, the builder signs a V1
@@ -605,6 +658,54 @@ export class TransactionBuilder {
       this.receiverId = deriveAccountId(deriveOptions)
     }
 
+    return this.invalidateCache()
+  }
+
+  /**
+   * Add a `UniversalStateInit` action (NEP-655, protocol v88 / NEAR 2.14) to
+   * initialize a `0u` universal account.
+   *
+   * Automatically sets the transaction's `receiverId` to the derived `0u`
+   * account ID when unset, and throws if `receiverId` was already set to a
+   * different account.
+   *
+   * Supports both third-party initialization (with a storage `deposit`, plus an
+   * optional `.transfer(accountId, ...)` to fund the account's liquid balance)
+   * and self-signed bootstrapping of an already-funded uninitialized `0u`
+   * account (automatically resolving `bootstrap_nonce + 1`).
+   */
+  universalStateInit(options: UniversalStateInitBuilderOptions = {}): this {
+    const deposit =
+      options.deposit !== undefined
+        ? BigInt(normalizeAmount(options.deposit))
+        : 0n
+    const actionOptions: actions.UniversalStateInitActionOptions =
+      "stateInit" in options && options.stateInit !== undefined
+        ? { stateInit: options.stateInit, deposit }
+        : {
+            ...(options.code !== undefined ? { code: options.code } : {}),
+            ...(options.data !== undefined ? { data: options.data } : {}),
+            ...(options.accessKeys !== undefined
+              ? { accessKeys: options.accessKeys }
+              : {}),
+            deposit,
+          }
+
+    const action = actions.universalStateInit(actionOptions)
+    const derivedAccountId = deriveUniversalAccountId(
+      action.universalStateInit.stateInit,
+    )
+
+    if (!this.receiverId) {
+      this.receiverId = derivedAccountId
+    } else if (this.receiverId !== derivedAccountId) {
+      throw new NearError(
+        `UniversalStateInit creates ${derivedAccountId}, but the transaction receiver is already set to ${this.receiverId}`,
+        "INVALID_TRANSACTION",
+      )
+    }
+
+    this.actions.push(action)
     return this.invalidateCache()
   }
 
@@ -1214,9 +1315,49 @@ export class TransactionBuilder {
   }
 
   /**
+   * Whether this transaction self-bootstraps an uninitialized `0u` universal
+   * account by installing `publicKey` as one of its access keys.
+   * @internal
+   */
+  private isSelfBootstrap(publicKey: PublicKey): boolean {
+    let signerHandle: PublicKeyHandle
+    try {
+      signerHandle = toPublicKeyHandle(publicKey)
+    } catch {
+      return false
+    }
+    const signerHandleStr = signerHandle.toString()
+    return this.actions.some((action) => {
+      if (!("universalStateInit" in action)) return false
+      const stateInitBytes = action.universalStateInit.stateInit
+      if (deriveUniversalAccountId(stateInitBytes) !== this.signerId) {
+        return false
+      }
+      try {
+        const decoded = decodeUniversalStateInit(stateInitBytes, {
+          strict: false,
+        })
+        return decoded.accessKeys.some(
+          (handle) => handle.toString() === signerHandleStr,
+        )
+      } catch {
+        return false
+      }
+    })
+  }
+
+  /**
    * Build the unsigned transaction
    */
   async build(): Promise<Transaction> {
+    return (await this.buildWithMeta()).transaction
+  }
+
+  /** @internal */
+  private async buildWithMeta(): Promise<{
+    transaction: Transaction
+    usedBootstrapNonce: boolean
+  }> {
     if (!this.receiverId) {
       throw new NearError(
         "No receiver ID set for transaction",
@@ -1229,25 +1370,55 @@ export class TransactionBuilder {
     const publicKey = keyPair.publicKey
 
     // An explicit nonce is used as-is; otherwise use NonceManager to get the
-    // next nonce (handles concurrent transactions).
-    const nonce =
-      this.explicitNonce ??
-      (await TransactionBuilder.nonceManager.getNextNonce(
-        this.signerId,
-        publicKey.toString(),
-        async () => {
-          const accessKey = await this.rpc.getAccessKey(
-            this.signerId,
-            publicKey.toString(),
-          )
-          return BigInt(accessKey.nonce)
-        },
-      ))
-
-    // Use finalized block hash - more stable across load-balanced RPC nodes
-    // than getStatus() which returns the optimistic head
-    const block = await this.rpc.getBlock({ finality: "final" })
-    const blockHash = base58.decode(block.header.hash)
+    // next nonce (handles concurrent transactions), falling back to
+    // bootstrap_nonce + 1 when self-bootstrapping an uninitialized 0u account.
+    let nonce: bigint
+    let blockHash: Uint8Array
+    let usedBootstrapNonce = false
+    if (this.explicitNonce !== undefined) {
+      nonce = this.explicitNonce
+      const block = await this.rpc.getBlock({ finality: "final" })
+      blockHash = base58.decode(block.header.hash)
+    } else {
+      try {
+        nonce = await TransactionBuilder.nonceManager.getNextNonce(
+          this.signerId,
+          publicKey.toString(),
+          async () => {
+            const accessKey = await this.rpc.getAccessKey(
+              this.signerId,
+              publicKey.toString(),
+            )
+            return BigInt(accessKey.nonce)
+          },
+        )
+        // Use finalized block hash - more stable across load-balanced RPC nodes
+        // than getStatus() which returns the optimistic head
+        const block = await this.rpc.getBlock({ finality: "final" })
+        blockHash = base58.decode(block.header.hash)
+      } catch (error) {
+        if (
+          (error instanceof UninitializedAccountError ||
+            error instanceof AccessKeyDoesNotExistError) &&
+          this.isSelfBootstrap(publicKey)
+        ) {
+          const account = await this.rpc.getAccount(this.signerId, {
+            finality: "final",
+          })
+          if (account.bootstrap_nonce === undefined) {
+            throw error
+          }
+          // nearcore validates self-signed bootstrap strictly against
+          // bootstrap_nonce + 1, so skip NonceManager to avoid advancing past
+          // it if a signed transaction is dropped before broadcast.
+          nonce = BigInt(account.bootstrap_nonce) + 1n
+          blockHash = base58.decode(account.block_hash)
+          usedBootstrapNonce = true
+        } else {
+          throw error
+        }
+      }
+    }
 
     const transaction: Transaction = {
       signerId: this.signerId,
@@ -1258,7 +1429,7 @@ export class TransactionBuilder {
       blockHash,
     }
 
-    return transaction
+    return { transaction, usedBootstrapNonce }
   }
 
   /**
@@ -1310,7 +1481,7 @@ export class TransactionBuilder {
     }
 
     // Build the transaction
-    const transaction = await this.build()
+    const { transaction, usedBootstrapNonce } = await this.buildWithMeta()
 
     // Serialize transaction using Borsh
     const serialized = serializeTransaction(transaction)
@@ -1337,6 +1508,7 @@ export class TransactionBuilder {
         signature,
       },
       hash: txHash,
+      usedBootstrapNonce,
     }
 
     return this
@@ -1352,6 +1524,7 @@ export class TransactionBuilder {
     signedTx: SignedTransaction
     hash: string
     serialized: Uint8Array
+    usedBootstrapNonce: boolean
   }> {
     if (!this.receiverId) {
       throw new NearError(
@@ -1362,7 +1535,7 @@ export class TransactionBuilder {
 
     const keyPair = await this.resolveKeyPair()
     const publicKey = keyPair.publicKey
-    const txNonce = await this.resolveV1Nonce(publicKey)
+    const { txNonce, usedBootstrapNonce } = await this.resolveV1Nonce(publicKey)
 
     const block = await this.rpc.getBlock({ finality: "final" })
     const blockHash = base58.decode(block.header.hash)
@@ -1411,6 +1584,7 @@ export class TransactionBuilder {
       },
       hash: txHash,
       serialized: serializeSignedTransactionV1(v1, signature),
+      usedBootstrapNonce,
     }
   }
 
@@ -1423,15 +1597,19 @@ export class TransactionBuilder {
    * don't collide. For a strict-nonce ordinary key it's a plain `Nonce`.
    * @internal
    */
-  private async resolveV1Nonce(
-    publicKey: PublicKey,
-  ): Promise<TransactionNonceBorsh> {
+  private async resolveV1Nonce(publicKey: PublicKey): Promise<{
+    txNonce: TransactionNonceBorsh
+    usedBootstrapNonce: boolean
+  }> {
     const pkString = publicKey.toString()
 
     // A caller-supplied nonce is used exactly as given, for either variant.
     if (this.explicitNonce !== undefined) {
       if (this.gasKeyNonceIndex === undefined) {
-        return { nonce: { nonce: this.explicitNonce } }
+        return {
+          txNonce: { nonce: { nonce: this.explicitNonce } },
+          usedBootstrapNonce: false,
+        }
       }
       // Still confirm the slot exists before signing, so an out-of-range slot
       // fails here instead of after a (possibly asynchronous) signature. Only
@@ -1439,10 +1617,13 @@ export class TransactionBuilder {
       // not required to fit in a JavaScript number.
       await this.fetchGasKeySlots(pkString, this.gasKeyNonceIndex)
       return {
-        gasKeyNonce: {
-          nonce: this.explicitNonce,
-          nonceIndex: this.gasKeyNonceIndex,
+        txNonce: {
+          gasKeyNonce: {
+            nonce: this.explicitNonce,
+            nonceIndex: this.gasKeyNonceIndex,
+          },
         },
+        usedBootstrapNonce: false,
       }
     }
 
@@ -1453,22 +1634,51 @@ export class TransactionBuilder {
       // on the same slot don't collide.
       if (this.strictNonce) {
         const nonce = (await this.fetchGasKeyNonce(pkString, index)) + 1n
-        return { gasKeyNonce: { nonce, nonceIndex: index } }
+        return {
+          txNonce: { gasKeyNonce: { nonce, nonceIndex: index } },
+          usedBootstrapNonce: false,
+        }
       }
       const nonce = await TransactionBuilder.nonceManager.getNextNonce(
         this.signerId,
         `${pkString}#${index}`,
         async () => this.fetchGasKeyNonce(pkString, index),
       )
-      return { gasKeyNonce: { nonce, nonceIndex: index } }
+      return {
+        txNonce: { gasKeyNonce: { nonce, nonceIndex: index } },
+        usedBootstrapNonce: false,
+      }
     }
 
     // Strict mode requires the nonce to be EXACTLY ak_nonce + 1, so it must not
     // go through the monotonic NonceManager (whose cache can be ahead of chain
     // and hand out ak_nonce + 2+). Fetch the chain nonce directly instead.
     if (this.strictNonce) {
-      const accessKey = await this.rpc.getAccessKey(this.signerId, pkString)
-      return { nonce: { nonce: BigInt(accessKey.nonce) + 1n } }
+      try {
+        const accessKey = await this.rpc.getAccessKey(this.signerId, pkString)
+        return {
+          txNonce: { nonce: { nonce: BigInt(accessKey.nonce) + 1n } },
+          usedBootstrapNonce: false,
+        }
+      } catch (error) {
+        if (
+          (error instanceof UninitializedAccountError ||
+            error instanceof AccessKeyDoesNotExistError) &&
+          this.isSelfBootstrap(publicKey)
+        ) {
+          const account = await this.rpc.getAccount(this.signerId, {
+            finality: "final",
+          })
+          if (account.bootstrap_nonce === undefined) {
+            throw error
+          }
+          return {
+            txNonce: { nonce: { nonce: BigInt(account.bootstrap_nonce) + 1n } },
+            usedBootstrapNonce: true,
+          }
+        }
+        throw error
+      }
     }
 
     const nonce = await TransactionBuilder.nonceManager.getNextNonce(
@@ -1479,7 +1689,7 @@ export class TransactionBuilder {
         return BigInt(accessKey.nonce)
       },
     )
-    return { nonce: { nonce } }
+    return { txNonce: { nonce: { nonce } }, usedBootstrapNonce: false }
   }
 
   /**
@@ -1770,7 +1980,7 @@ export class TransactionBuilder {
             // bare `pk` — or it would keep signing with the stale slot nonce.
             // Strict-nonce transactions bypass the cache entirely (they refetch
             // ak_nonce + 1 each attempt), so no cache update is needed there.
-            if (!this.strictNonce) {
+            if (!this.strictNonce && !this.cachedSignedTx.usedBootstrapNonce) {
               const cacheKey =
                 this.gasKeyNonceIndex !== undefined
                   ? `${pk}#${this.gasKeyNonceIndex}`

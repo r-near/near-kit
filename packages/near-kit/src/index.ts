@@ -35,10 +35,12 @@ export {
   type SignedDelegateAction,
   serializeDelegateAction,
   serializeDelegateActionV2,
+  type UniversalStateInitAction,
 } from "./core/schema.js"
 export type {
   DelegateActionResult,
   DelegateV2ActionResult,
+  UniversalStateInitBuilderOptions,
 } from "./core/transaction.js"
 export { TransactionBuilder } from "./core/transaction.js"
 // Types
@@ -141,7 +143,10 @@ export {
   Amount,
   type ContractCode,
   createStateInit,
+  createUniversalStateInit,
+  decodeUniversalStateInit,
   deriveAccountId,
+  deriveUniversalAccountId,
   formatAmount,
   formatGas,
   Gas,
@@ -151,12 +156,15 @@ export {
   generateSeedPhrase,
   isDeterministicAccountId,
   isPrivateKey,
+  isUniversalAccountId,
   isValidAccountId,
   isValidPublicKey,
   MlDsa65KeyPair,
   type MlDsa65PublicKeyHandle,
   type ParseSeedPhraseOptions,
   type PrivateKey,
+  type PublicKeyHandle,
+  type PublicKeyLike,
   parseAmount,
   parseGas,
   parseKey,
@@ -167,10 +175,16 @@ export {
   type StateInit,
   type StateInitOptions,
   serializeStateInit,
+  serializeUniversalStateInit,
+  toPublicKeyHandle,
+  type UniversalStateInit,
+  type UniversalStateInitInput,
+  type UniversalStateInitOptions,
   type VerifyNep413Options,
   validatePrivateKey,
   verifyDeterministicAccountId,
   verifyNep413Signature,
+  verifyUniversalAccountId,
 } from "./utils/index.js"
 // Wallet adapters
 export {

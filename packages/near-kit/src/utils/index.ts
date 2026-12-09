@@ -33,6 +33,20 @@ export {
   verifyDeterministicAccountId,
 } from "./state-init.js"
 export {
+  createUniversalStateInit,
+  decodeUniversalStateInit,
+  deriveUniversalAccountId,
+  isUniversalAccountId,
+  type PublicKeyHandle,
+  type PublicKeyLike,
+  serializeUniversalStateInit,
+  toPublicKeyHandle,
+  type UniversalStateInit,
+  type UniversalStateInitInput,
+  type UniversalStateInitOptions,
+  verifyUniversalAccountId,
+} from "./universal-state-init.js"
+export {
   isPrivateKey,
   isValidAccountId,
   isValidPublicKey,

@@ -576,6 +576,12 @@ export const ActionSchema = z.union([
       signature: z.string(),
     }),
   }),
+  z.object({
+    UniversalStateInit: z.object({
+      state_init: z.string(), // base64 encoded RawStateInit
+      deposit: z.string(), // yoctoNEAR as string
+    }),
+  }),
 ])
 
 /**

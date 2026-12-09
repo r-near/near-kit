@@ -49,6 +49,7 @@ export const STORAGE_AMOUNT_PER_BYTE = BigInt("10000000000000000000") // 10^19 y
 
 export const ACCOUNT_ID_REGEX =
   /^(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/
+export const UNIVERSAL_ACCOUNT_ID_REGEX = /^0u[0-9a-hjkmnp-tv-z]{51}[0g]$/
 export const MIN_ACCOUNT_ID_LENGTH = 2
 export const MAX_ACCOUNT_ID_LENGTH = 64
 
@@ -81,6 +82,8 @@ export const ML_DSA_65_SECRET_KEY_LENGTH = 4032
 export const ML_DSA_65_SIGNATURE_LENGTH = 3309
 /** ML-DSA-65 on-trie handle (hash) length in bytes. */
 export const ML_DSA_65_HASH_LENGTH = 32
+/** Domain-separation prefix nearcore prepends when hashing an ML-DSA-65 public key into its on-trie handle. */
+export const ML_DSA_65_PUBKEY_HASH_DOMAIN = "near:ml-dsa-65-pubkey-hash:v1"
 
 // ==================== RPC Methods ====================
 

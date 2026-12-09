@@ -15,6 +15,7 @@ import {
   ML_DSA_65_HASH_PREFIX,
   ML_DSA_65_KEY_PREFIX,
   SECP256K1_KEY_PREFIX,
+  UNIVERSAL_ACCOUNT_ID_REGEX,
 } from "../core/constants.js"
 import { type AmountInput, parseAmount } from "./amount.js"
 import { type GasInput, parseGas } from "./gas.js"
@@ -57,6 +58,24 @@ export const AccountIdSchema = z
   )
 
 export type AccountId = z.infer<typeof AccountIdSchema>
+
+/**
+ * Schema for validating NEP-655 `0u` universal account IDs.
+ *
+ * Rules:
+ * - Prefix: `"0u"`
+ * - Body: 52 lowercase Crockford Base32 characters (`0-9`, `a-z` excluding
+ *   `i`, `l`, `o`, `u`), with the final character restricted to `'0'` or `'g'`
+ *   so the 4 padding bits are zero.
+ */
+export const UniversalAccountIdSchema = z
+  .string()
+  .regex(
+    UNIVERSAL_ACCOUNT_ID_REGEX,
+    "Universal account ID must be '0u' followed by 52 lowercase Crockford base32 characters ending in '0' or 'g'",
+  )
+
+export type UniversalAccountId = z.infer<typeof UniversalAccountIdSchema>
 
 // ==================== Public Key Schema ====================
 
