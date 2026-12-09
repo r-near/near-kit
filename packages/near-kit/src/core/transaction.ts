@@ -301,6 +301,11 @@ export class TransactionBuilder {
      * When present, `serialize()` / `send()` use these bytes directly.
      */
     serialized?: Uint8Array
+    /**
+     * Whether signing resolved the nonce from an uninitialized universal
+     * account's `bootstrap_nonce` instead of {@link NonceManager}.
+     */
+    usedBootstrapNonce?: boolean
   }
   /**
    * Gas-key nonce index for this transaction. When set, the builder signs a V1
@@ -1345,6 +1350,14 @@ export class TransactionBuilder {
    * Build the unsigned transaction
    */
   async build(): Promise<Transaction> {
+    return (await this.buildWithMeta()).transaction
+  }
+
+  /** @internal */
+  private async buildWithMeta(): Promise<{
+    transaction: Transaction
+    usedBootstrapNonce: boolean
+  }> {
     if (!this.receiverId) {
       throw new NearError(
         "No receiver ID set for transaction",
@@ -1361,6 +1374,7 @@ export class TransactionBuilder {
     // bootstrap_nonce + 1 when self-bootstrapping an uninitialized 0u account.
     let nonce: bigint
     let blockHash: Uint8Array
+    let usedBootstrapNonce = false
     if (this.explicitNonce !== undefined) {
       nonce = this.explicitNonce
       const block = await this.rpc.getBlock({ finality: "final" })
@@ -1399,6 +1413,7 @@ export class TransactionBuilder {
           // it if a signed transaction is dropped before broadcast.
           nonce = BigInt(account.bootstrap_nonce) + 1n
           blockHash = base58.decode(account.block_hash)
+          usedBootstrapNonce = true
         } else {
           throw error
         }
@@ -1414,7 +1429,7 @@ export class TransactionBuilder {
       blockHash,
     }
 
-    return transaction
+    return { transaction, usedBootstrapNonce }
   }
 
   /**
@@ -1466,7 +1481,7 @@ export class TransactionBuilder {
     }
 
     // Build the transaction
-    const transaction = await this.build()
+    const { transaction, usedBootstrapNonce } = await this.buildWithMeta()
 
     // Serialize transaction using Borsh
     const serialized = serializeTransaction(transaction)
@@ -1493,6 +1508,7 @@ export class TransactionBuilder {
         signature,
       },
       hash: txHash,
+      usedBootstrapNonce,
     }
 
     return this
@@ -1508,6 +1524,7 @@ export class TransactionBuilder {
     signedTx: SignedTransaction
     hash: string
     serialized: Uint8Array
+    usedBootstrapNonce: boolean
   }> {
     if (!this.receiverId) {
       throw new NearError(
@@ -1518,7 +1535,7 @@ export class TransactionBuilder {
 
     const keyPair = await this.resolveKeyPair()
     const publicKey = keyPair.publicKey
-    const txNonce = await this.resolveV1Nonce(publicKey)
+    const { txNonce, usedBootstrapNonce } = await this.resolveV1Nonce(publicKey)
 
     const block = await this.rpc.getBlock({ finality: "final" })
     const blockHash = base58.decode(block.header.hash)
@@ -1567,6 +1584,7 @@ export class TransactionBuilder {
       },
       hash: txHash,
       serialized: serializeSignedTransactionV1(v1, signature),
+      usedBootstrapNonce,
     }
   }
 
@@ -1579,15 +1597,19 @@ export class TransactionBuilder {
    * don't collide. For a strict-nonce ordinary key it's a plain `Nonce`.
    * @internal
    */
-  private async resolveV1Nonce(
-    publicKey: PublicKey,
-  ): Promise<TransactionNonceBorsh> {
+  private async resolveV1Nonce(publicKey: PublicKey): Promise<{
+    txNonce: TransactionNonceBorsh
+    usedBootstrapNonce: boolean
+  }> {
     const pkString = publicKey.toString()
 
     // A caller-supplied nonce is used exactly as given, for either variant.
     if (this.explicitNonce !== undefined) {
       if (this.gasKeyNonceIndex === undefined) {
-        return { nonce: { nonce: this.explicitNonce } }
+        return {
+          txNonce: { nonce: { nonce: this.explicitNonce } },
+          usedBootstrapNonce: false,
+        }
       }
       // Still confirm the slot exists before signing, so an out-of-range slot
       // fails here instead of after a (possibly asynchronous) signature. Only
@@ -1595,10 +1617,13 @@ export class TransactionBuilder {
       // not required to fit in a JavaScript number.
       await this.fetchGasKeySlots(pkString, this.gasKeyNonceIndex)
       return {
-        gasKeyNonce: {
-          nonce: this.explicitNonce,
-          nonceIndex: this.gasKeyNonceIndex,
+        txNonce: {
+          gasKeyNonce: {
+            nonce: this.explicitNonce,
+            nonceIndex: this.gasKeyNonceIndex,
+          },
         },
+        usedBootstrapNonce: false,
       }
     }
 
@@ -1609,14 +1634,20 @@ export class TransactionBuilder {
       // on the same slot don't collide.
       if (this.strictNonce) {
         const nonce = (await this.fetchGasKeyNonce(pkString, index)) + 1n
-        return { gasKeyNonce: { nonce, nonceIndex: index } }
+        return {
+          txNonce: { gasKeyNonce: { nonce, nonceIndex: index } },
+          usedBootstrapNonce: false,
+        }
       }
       const nonce = await TransactionBuilder.nonceManager.getNextNonce(
         this.signerId,
         `${pkString}#${index}`,
         async () => this.fetchGasKeyNonce(pkString, index),
       )
-      return { gasKeyNonce: { nonce, nonceIndex: index } }
+      return {
+        txNonce: { gasKeyNonce: { nonce, nonceIndex: index } },
+        usedBootstrapNonce: false,
+      }
     }
 
     // Strict mode requires the nonce to be EXACTLY ak_nonce + 1, so it must not
@@ -1625,7 +1656,10 @@ export class TransactionBuilder {
     if (this.strictNonce) {
       try {
         const accessKey = await this.rpc.getAccessKey(this.signerId, pkString)
-        return { nonce: { nonce: BigInt(accessKey.nonce) + 1n } }
+        return {
+          txNonce: { nonce: { nonce: BigInt(accessKey.nonce) + 1n } },
+          usedBootstrapNonce: false,
+        }
       } catch (error) {
         if (
           (error instanceof UninitializedAccountError ||
@@ -1638,7 +1672,10 @@ export class TransactionBuilder {
           if (account.bootstrap_nonce === undefined) {
             throw error
           }
-          return { nonce: { nonce: BigInt(account.bootstrap_nonce) + 1n } }
+          return {
+            txNonce: { nonce: { nonce: BigInt(account.bootstrap_nonce) + 1n } },
+            usedBootstrapNonce: true,
+          }
         }
         throw error
       }
@@ -1652,7 +1689,7 @@ export class TransactionBuilder {
         return BigInt(accessKey.nonce)
       },
     )
-    return { nonce: { nonce } }
+    return { txNonce: { nonce: { nonce } }, usedBootstrapNonce: false }
   }
 
   /**
@@ -1943,12 +1980,7 @@ export class TransactionBuilder {
             // bare `pk` — or it would keep signing with the stale slot nonce.
             // Strict-nonce transactions bypass the cache entirely (they refetch
             // ak_nonce + 1 each attempt), so no cache update is needed there.
-            if (
-              !this.strictNonce &&
-              !this.isSelfBootstrap(
-                this.cachedSignedTx.signedTx.transaction.publicKey,
-              )
-            ) {
+            if (!this.strictNonce && !this.cachedSignedTx.usedBootstrapNonce) {
               const cacheKey =
                 this.gasKeyNonceIndex !== undefined
                   ? `${pk}#${this.gasKeyNonceIndex}`

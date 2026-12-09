@@ -510,9 +510,10 @@ export function decodeUniversalStateInit(
       const accountBytes = take(accountLen)
       let accountId: string
       try {
-        accountId = new TextDecoder("utf-8", { fatal: true }).decode(
-          accountBytes,
-        )
+        accountId = new TextDecoder("utf-8", {
+          fatal: true,
+          ignoreBOM: true,
+        }).decode(accountBytes)
       } catch {
         throw new Error(
           "Malformed UniversalStateInit: invalid UTF-8 in code account ID",
@@ -611,18 +612,19 @@ export function decodeUniversalStateInit(
 
   // Lenient decode mirrors BTreeMap::insert (later duplicate overwrites earlier)
   // and BTreeSet::insert (sorted and deduplicated).
+  const indexedEntries = rawEntries.map((entry, index) => ({ entry, index }))
+  indexedEntries.sort(
+    (a, b) => compareBytes(a.entry[0], b.entry[0]) || a.index - b.index,
+  )
   const dedupedData: Array<[Uint8Array, Uint8Array]> = []
-  for (const entry of rawEntries) {
-    const existingIndex = dedupedData.findIndex(
-      ([k]) => compareBytes(k, entry[0]) === 0,
-    )
-    if (existingIndex >= 0) {
-      dedupedData[existingIndex] = entry
+  for (const { entry } of indexedEntries) {
+    const prev = dedupedData[dedupedData.length - 1]
+    if (prev && compareBytes(prev[0], entry[0]) === 0) {
+      dedupedData[dedupedData.length - 1] = entry
     } else {
       dedupedData.push(entry)
     }
   }
-  dedupedData.sort(([a], [b]) => compareBytes(a, b))
 
   return {
     code,

@@ -20,6 +20,7 @@ import {
 } from "../../src/core/rpc/rpc-schemas.js"
 import {
   ActionSchema,
+  SignedTransactionSchema,
   serializeDelegateAction,
   serializeDelegateActionV2,
   serializeTransaction,
@@ -32,6 +33,7 @@ import {
   AccessKeyDoesNotExistError,
   InvalidAccountIdError,
   InvalidKeyError,
+  InvalidNonceError,
   NearError,
   UninitializedAccountError,
 } from "../../src/errors/index.js"
@@ -223,6 +225,10 @@ describe("near-global-contracts 0.3.6 / NEP-655 canonicality vectors", () => {
     ["invalid option tag", "00020000000000000000"],
     ["invalid code tag", "0001020000000000000000"],
     ["invalid account id", "00010101000000210000000000000000"],
+    [
+      "UTF-8 BOM-prefixed code account id",
+      "0001010c000000efbbbf636f64652e6e6561720000000000000000",
+    ],
     ["truncated account id", "00010109000000636f6465"],
     [
       "invalid full ML-DSA key tag",
@@ -288,6 +294,53 @@ describe("near-global-contracts 0.3.6 / NEP-655 canonicality vectors", () => {
       expect(new TextDecoder().decode(entry[0])).toBe("a")
       expect(new TextDecoder().decode(entry[1])).toBe("2")
     }
+  })
+
+  test("lenient decode sorts and collapses multiple unsorted and repeated storage keys", () => {
+    const encodeU32 = (n: number) => {
+      const buf = new Uint8Array(4)
+      new DataView(buf.buffer).setUint32(0, n, true)
+      return buf
+    }
+    const entries: Array<[string, string]> = [
+      ["z", "1"],
+      ["a", "1"],
+      ["m", "1"],
+      ["a", "2"],
+      ["z", "2"],
+      ["a", "3"],
+    ]
+    const chunks: Uint8Array[] = [
+      new Uint8Array([0x00, 0x00]),
+      encodeU32(entries.length),
+    ]
+    for (const [k, v] of entries) {
+      const kb = encoder.encode(k)
+      const vb = encoder.encode(v)
+      chunks.push(encodeU32(kb.length), kb, encodeU32(vb.length), vb)
+    }
+    chunks.push(encodeU32(0))
+    const total = chunks.reduce((sum, c) => sum + c.length, 0)
+    const raw = new Uint8Array(total)
+    let offset = 0
+    for (const c of chunks) {
+      raw.set(c, offset)
+      offset += c.length
+    }
+
+    expect(() => decodeUniversalStateInit(raw)).toThrow(/Non-canonical/)
+    const decoded = decodeUniversalStateInit(raw, { strict: false })
+    const textDecoder = new TextDecoder()
+    expect(
+      [...decoded.data.entries()].map(([k, v]) => [
+        textDecoder.decode(k),
+        textDecoder.decode(v),
+      ]),
+    ).toEqual([
+      ["a", "3"],
+      ["m", "1"],
+      ["z", "2"],
+    ])
   })
 })
 
@@ -714,6 +767,128 @@ describe("TransactionBuilder.universalStateInit", () => {
         .build(),
     ).rejects.toBeInstanceOf(UninitializedAccountError)
     expect(getAccountSpy).not.toHaveBeenCalled()
+  })
+
+  test("recovers from InvalidNonceError via NonceManager for an already-initialized universal account", async () => {
+    const keyPair = MlDsa65KeyPair.fromRandom()
+    const accountId = deriveUniversalAccountId(keyPair.publicKey)
+    const blockHash = base58.encode(new Uint8Array(32).fill(7))
+    const rpc = new RpcClient("http://127.0.0.1:0")
+
+    const getAccessKeySpy = vi.spyOn(rpc, "getAccessKey").mockResolvedValue({
+      nonce: 10,
+      permission: "FullAccess",
+      block_height: 100,
+      block_hash: blockHash,
+    })
+    vi.spyOn(rpc, "getBlock").mockResolvedValue({
+      header: { hash: blockHash, height: 100 },
+    } as never)
+
+    const sentNonces: bigint[] = []
+    const sendSpy = vi
+      .spyOn(rpc, "sendTransaction")
+      .mockImplementation(async (signedTxBytes) => {
+        const parsed = SignedTransactionSchema.deserialize(signedTxBytes)
+        sentNonces.push(parsed.transaction.nonce)
+        if (sentNonces.length === 1) {
+          throw new InvalidNonceError(Number(parsed.transaction.nonce), 50)
+        }
+        return {
+          final_execution_status: "EXECUTED_OPTIMISTIC",
+          status: { SuccessValue: "" },
+          transaction: { hash: "tx-hash" },
+          transaction_outcome: {
+            id: "tx-hash",
+            outcome: { status: { SuccessValue: "" } },
+          },
+          receipts_outcome: [],
+        } as never
+      })
+
+    const keyStore = new InMemoryKeyStore({
+      [accountId]: keyPair.secretKey,
+    })
+
+    await new TransactionBuilder(accountId, rpc, keyStore)
+      .universalStateInit({ accessKeys: [keyPair.publicKey] })
+      .send()
+
+    expect(getAccessKeySpy).toHaveBeenCalledTimes(1)
+    expect(sendSpy).toHaveBeenCalledTimes(2)
+    expect(sentNonces[0]).toBe(11n)
+    expect(sentNonces[1]).toBeGreaterThan(50n)
+  })
+
+  test("keeps NonceManager unpoisoned when self-signed bootstrap fails with InvalidNonceError", async () => {
+    const keyPair = MlDsa65KeyPair.fromRandom()
+    const accountId = deriveUniversalAccountId(keyPair.publicKey)
+    const blockHash = base58.encode(new Uint8Array(32).fill(8))
+    const rpc = new RpcClient("http://127.0.0.1:0")
+
+    vi.spyOn(rpc, "getAccessKey").mockRejectedValue(
+      new UninitializedAccountError(accountId),
+    )
+    const getAccountSpy = vi
+      .spyOn(rpc, "getAccount")
+      .mockResolvedValueOnce({
+        amount: "1000000000000000000000000",
+        locked: "0",
+        code_hash: "11111111111111111111111111111111",
+        storage_usage: 0,
+        storage_paid_at: 0,
+        state: "uninitialized",
+        bootstrap_nonce: 42_000_000,
+        block_height: 43,
+        block_hash: blockHash,
+      })
+      .mockResolvedValueOnce({
+        amount: "1000000000000000000000000",
+        locked: "0",
+        code_hash: "11111111111111111111111111111111",
+        storage_usage: 0,
+        storage_paid_at: 0,
+        state: "uninitialized",
+        bootstrap_nonce: 42_000_005,
+        block_height: 44,
+        block_hash: blockHash,
+      })
+
+    const sentNonces: bigint[] = []
+    const sendSpy = vi
+      .spyOn(rpc, "sendTransaction")
+      .mockImplementation(async (signedTxBytes) => {
+        const parsed = SignedTransactionSchema.deserialize(signedTxBytes)
+        sentNonces.push(parsed.transaction.nonce)
+        if (sentNonces.length === 1) {
+          throw new InvalidNonceError(
+            Number(parsed.transaction.nonce),
+            42_000_005,
+          )
+        }
+        return {
+          final_execution_status: "EXECUTED_OPTIMISTIC",
+          status: { SuccessValue: "" },
+          transaction: { hash: "tx-hash" },
+          transaction_outcome: {
+            id: "tx-hash",
+            outcome: { status: { SuccessValue: "" } },
+          },
+          receipts_outcome: [],
+        } as never
+      })
+
+    const keyStore = new InMemoryKeyStore({
+      [accountId]: keyPair.secretKey,
+    })
+
+    await new TransactionBuilder(accountId, rpc, keyStore)
+      .universalStateInit({ accessKeys: [keyPair.publicKey] })
+      .send()
+
+    expect(getAccountSpy).toHaveBeenCalledTimes(2)
+    expect(sendSpy).toHaveBeenCalledTimes(2)
+    expect(sentNonces).toEqual([42_000_001n, 42_000_006n])
   })
 })
 

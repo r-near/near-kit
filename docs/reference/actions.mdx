@@ -131,6 +131,8 @@ near.transaction(signerId: string)
 
     Accepts either structured V1 fields (`code`, `data`, `accessKeys`) or pre-encoded raw Borsh bytes (`stateInit`, carried verbatim). Full ML-DSA-65 public keys in `accessKeys` are automatically hashed into `ml-dsa-65-hash:` handles.
 
+    Requires a local signer (`privateKey`, `keyStore`, or custom `signer`); browser wallet adapters such as `fromNearConnect()` do not support `UniversalStateInit` yet.
+
     <ResponseField name="options" type="object">
       <Expandable title="properties">
         <ResponseField name="code" type="object">
