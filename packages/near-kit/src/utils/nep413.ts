@@ -8,13 +8,35 @@
  */
 
 import { ed25519 } from "@noble/curves/ed25519.js"
+import { secp256k1 } from "@noble/curves/secp256k1.js"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { randomBytes } from "@noble/hashes/utils.js"
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js"
 import { base58, base64 } from "@scure/base"
 import { b } from "@zorsh/zorsh"
+import {
+  ED25519_KEY_PREFIX,
+  ML_DSA_65_KEY_PREFIX,
+  ML_DSA_65_PUBLIC_KEY_LENGTH,
+  ML_DSA_65_SIGNATURE_LENGTH,
+  SECP256K1_KEY_PREFIX,
+} from "../core/constants.js"
 import type { Near } from "../core/near.js"
-import type { SignedMessage, SignMessageParams } from "../core/types.js"
+import {
+  KeyType,
+  type PublicKey,
+  type SignedMessage,
+  type SignMessageParams,
+} from "../core/types.js"
 import { parsePublicKey } from "./key.js"
+
+const ED25519_PUBLIC_KEY_LENGTH = 32
+const ED25519_SIGNATURE_LENGTH = 64
+const ED25519_MAX_BASE58_SIGNATURE_LENGTH = 88
+const SECP256K1_PUBLIC_KEY_LENGTH = 64
+const SECP256K1_SIGNATURE_LENGTH = 65
+const SECP256K1_MAX_BASE58_SIGNATURE_LENGTH = 89
+const ML_DSA_65_MAX_BASE58_SIGNATURE_LENGTH = 4519
 
 /**
  * NEP-413 tag prefix: 2^31 + 413 = 2147484061
@@ -239,63 +261,144 @@ export async function verifyNep413Signature(
       }
     }
 
-    // Parse the public key
     const publicKey = parsePublicKey(signedMessage.publicKey)
+    const hash = serializeNep413Message(params)
+    const signatureBytes = decodeSignature(
+      signedMessage.signature,
+      publicKey.keyType,
+    )
+    if (!signatureBytes) return false
 
-    // Only Ed25519 is currently supported
-    if (publicKey.keyType !== 0) {
-      throw new Error("Only Ed25519 keys are supported for NEP-413")
+    if (!verifySignatureBytes(publicKey, hash, signatureBytes)) {
+      return false
     }
 
-    // If Near client is provided, verify that the public key belongs to the account ID
-    // and is a full access key (not a function call key)
     if (near) {
       const accessKey = await near.getAccessKey(
         signedMessage.accountId,
         signedMessage.publicKey,
       )
-      if (!accessKey || accessKey.permission !== "FullAccess") {
-        // Key does not exist for this account or is not a full access key
+      if (accessKey?.permission !== "FullAccess") {
         return false
       }
     }
 
-    // Reconstruct the hashed payload
-    const hash = serializeNep413Message(params)
-
-    const signatureBytes = decodeSignature(signedMessage.signature)
-    if (!signatureBytes) return false
-
-    // Verify the signature
-    return ed25519.verify(signatureBytes, hash, publicKey.data)
+    return true
   } catch {
     return false
   }
 }
 
-function decodeSignature(signature: string): Uint8Array | null {
-  // NEP-413 spec: signatures should be base64 encoded
-  // Try base64 first (standard format)
-  try {
-    return base64.decode(signature)
-  } catch {
-    // fall through to legacy formats
+function signatureSpecForKeyType(
+  keyType: KeyType,
+): { prefix: string; length: number; maxBase58Length: number } | null {
+  switch (keyType) {
+    case KeyType.ED25519:
+      return {
+        prefix: ED25519_KEY_PREFIX,
+        length: ED25519_SIGNATURE_LENGTH,
+        maxBase58Length: ED25519_MAX_BASE58_SIGNATURE_LENGTH,
+      }
+    case KeyType.SECP256K1:
+      return {
+        prefix: SECP256K1_KEY_PREFIX,
+        length: SECP256K1_SIGNATURE_LENGTH,
+        maxBase58Length: SECP256K1_MAX_BASE58_SIGNATURE_LENGTH,
+      }
+    case KeyType.ML_DSA_65:
+      return {
+        prefix: ML_DSA_65_KEY_PREFIX,
+        length: ML_DSA_65_SIGNATURE_LENGTH,
+        maxBase58Length: ML_DSA_65_MAX_BASE58_SIGNATURE_LENGTH,
+      }
+    default:
+      return null
   }
+}
 
-  // Backward compatibility: prefixed base58 (ed25519:... or secp256k1:...)
-  const prefixed = signature.match(/^(ed25519:|secp256k1:)(.+)$/)
-  if (prefixed?.[2]) {
+function verifySignatureBytes(
+  publicKey: PublicKey,
+  hash: Uint8Array,
+  signature: Uint8Array,
+): boolean {
+  switch (publicKey.keyType) {
+    case KeyType.ED25519:
+      if (
+        publicKey.data.length !== ED25519_PUBLIC_KEY_LENGTH ||
+        signature.length !== ED25519_SIGNATURE_LENGTH
+      ) {
+        return false
+      }
+      return ed25519.verify(signature, hash, publicKey.data)
+
+    case KeyType.SECP256K1: {
+      if (
+        publicKey.data.length !== SECP256K1_PUBLIC_KEY_LENGTH ||
+        signature.length !== SECP256K1_SIGNATURE_LENGTH
+      ) {
+        return false
+      }
+      const recoveryId = signature[64]
+      if (recoveryId === undefined || recoveryId > 3) {
+        return false
+      }
+      const uncompressed = new Uint8Array(65)
+      uncompressed[0] = 0x04
+      uncompressed.set(publicKey.data, 1)
+      return secp256k1.verify(signature.subarray(0, 64), hash, uncompressed, {
+        prehash: false,
+        lowS: true,
+      })
+    }
+
+    case KeyType.ML_DSA_65:
+      if (
+        publicKey.data.length !== ML_DSA_65_PUBLIC_KEY_LENGTH ||
+        signature.length !== ML_DSA_65_SIGNATURE_LENGTH
+      ) {
+        return false
+      }
+      return ml_dsa65.verify(signature, hash, publicKey.data)
+
+    default:
+      return false
+  }
+}
+
+function decodeSignature(
+  signature: string,
+  keyType: KeyType,
+): Uint8Array | null {
+  const spec = signatureSpecForKeyType(keyType)
+  if (!spec || signature.length === 0) return null
+
+  if (signature.includes(":")) {
+    if (!signature.startsWith(spec.prefix)) return null
+    const encoded = signature.slice(spec.prefix.length)
+    if (encoded.length === 0 || encoded.length > spec.maxBase58Length) {
+      return null
+    }
     try {
-      return base58.decode(prefixed[2])
+      const decoded = base58.decode(encoded)
+      return decoded.length === spec.length ? decoded : null
     } catch {
       return null
     }
   }
 
-  // Backward compatibility: unprefixed base58 strings
-  if (/^[1-9A-HJ-NP-Za-km-z]+$/.test(signature)) {
+  // NEP-413 specifies base64; fall back to unprefixed base58 when base64 fails
+  // or yields a different byte length (e.g., an 88-char base58 signature).
+  try {
+    const decoded = base64.decode(signature)
+    if (decoded.length === spec.length) return decoded
+  } catch {
+    // fall through to unprefixed base58
+  }
+
+  if (signature.length <= spec.maxBase58Length) {
     try {
-      return base58.decode(signature)
+      const decoded = base58.decode(signature)
+      return decoded.length === spec.length ? decoded : null
     } catch {
       return null
     }

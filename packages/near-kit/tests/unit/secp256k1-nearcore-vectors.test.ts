@@ -14,7 +14,10 @@ import { base58, base64, hex } from "@scure/base"
 import { describe, expect, test } from "vitest"
 import { InvalidKeyError } from "../../src/errors/index.js"
 import { parseKey, Secp256k1KeyPair } from "../../src/utils/key.js"
-import { serializeNep413Message } from "../../src/utils/nep413.js"
+import {
+  serializeNep413Message,
+  verifyNep413Signature,
+} from "../../src/utils/nep413.js"
 
 // Private key bytes 0x01..0x20, as a 32-byte near-crypto secret key string.
 const SECRET_KEY = "secp256k1:4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw"
@@ -131,7 +134,7 @@ describe("secp256k1 signing matches nearcore (near-crypto vectors)", () => {
     expect(uncompressed.subarray(1)).toEqual(keyPair.publicKey.data)
   })
 
-  test("NEP-413 signs the NEP-413 hash directly", () => {
+  test("NEP-413 signs the NEP-413 hash directly", async () => {
     const params = {
       message: "Login to MyApp",
       recipient: "myapp.near",
@@ -142,5 +145,8 @@ describe("secp256k1 signing matches nearcore (near-crypto vectors)", () => {
     const hash = serializeNep413Message(params)
     expect(sig).toEqual(keyPair.sign(hash).data)
     expect(nearcoreVerify(hash, sig, keyPair.publicKey.data)).toBe(true)
+    expect(
+      await verifyNep413Signature(signed, params, { nonceValidation: "none" }),
+    ).toBe(true)
   })
 })

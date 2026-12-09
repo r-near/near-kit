@@ -8,6 +8,8 @@
  * - Error handling
  */
 
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js"
+import { base64 } from "@scure/base"
 import { describe, expect, test } from "vitest"
 import { Near } from "../../src/core/near.js"
 import type {
@@ -19,6 +21,8 @@ import { InMemoryKeyStore } from "../../src/keys/index.js"
 import {
   Ed25519KeyPair,
   generateNonce,
+  MlDsa65KeyPair,
+  Secp256k1KeyPair,
   verifyNep413Signature,
 } from "../../src/utils/index.js"
 
@@ -148,6 +152,79 @@ describe("Near.signMessage() - Keystore-based signing", () => {
     await expect(
       near.signMessage(params, { signerId: "alice.near" }),
     ).rejects.toThrow("does not support NEP-413 message signing")
+  })
+
+  test("should sign and verify message with ML-DSA-65 key in keystore", async () => {
+    const keyStore = new InMemoryKeyStore()
+    const keyPair = MlDsa65KeyPair.fromRandom()
+    await keyStore.add("alice.near", keyPair)
+
+    const near = new Near({
+      network: "testnet",
+      keyStore,
+      defaultSignerId: "alice.near",
+    })
+
+    const params: SignMessageParams = {
+      message: "Login to MyApp",
+      recipient: "intents.near",
+      nonce: generateNonce(),
+    }
+
+    const result = await near.signMessage(params)
+
+    expect(result.accountId).toBe("alice.near")
+    expect(result.publicKey).toBe(keyPair.publicKey.toString())
+    expect(base64.decode(result.signature).length).toBe(3309)
+    expect(await verifyNep413Signature(result, params)).toBe(true)
+  })
+
+  test("should sign and verify message with ML-DSA-65 expanded secret key via privateKey config", async () => {
+    const { secretKey } = ml_dsa65.keygen(new Uint8Array(32).fill(23))
+    const keyPair = new MlDsa65KeyPair(secretKey)
+
+    const near = new Near({
+      network: "testnet",
+      privateKey: keyPair.secretKey as `ml-dsa-65:${string}`,
+      defaultSignerId: "alice.near",
+    })
+
+    const params: SignMessageParams = {
+      message: "Login with expanded key",
+      recipient: "myapp.near",
+      nonce: generateNonce(),
+    }
+
+    const result = await near.signMessage(params)
+
+    expect(result.accountId).toBe("alice.near")
+    expect(result.publicKey).toBe(keyPair.publicKey.toString())
+    expect(await verifyNep413Signature(result, params)).toBe(true)
+  })
+
+  test("should sign and verify message with Secp256k1 key in keystore", async () => {
+    const keyStore = new InMemoryKeyStore()
+    const keyPair = Secp256k1KeyPair.fromRandom()
+    await keyStore.add("alice.near", keyPair)
+
+    const near = new Near({
+      network: "testnet",
+      keyStore,
+      defaultSignerId: "alice.near",
+    })
+
+    const params: SignMessageParams = {
+      message: "Login with secp256k1",
+      recipient: "myapp.near",
+      nonce: generateNonce(),
+    }
+
+    const result = await near.signMessage(params)
+
+    expect(result.accountId).toBe("alice.near")
+    expect(result.publicKey).toBe(keyPair.publicKey.toString())
+    expect(base64.decode(result.signature).length).toBe(65)
+    expect(await verifyNep413Signature(result, params)).toBe(true)
   })
 })
 

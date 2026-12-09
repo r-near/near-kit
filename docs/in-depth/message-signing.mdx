@@ -129,9 +129,9 @@ The `SignedMessage` object returned by the client and sent to the server looks l
 ```typescript
 type SignedMessage = {
   accountId: string // "alice.near"
-  publicKey: string // "ed25519:..."
+  publicKey: string // "ed25519:...", "secp256k1:...", or "ml-dsa-65:..."
   signature: string // Base64-encoded signature per NEP-413 spec
 }
 ```
 
-`near.signMessage` returns a base64-encoded signature as specified in NEP-413. `verifyNep413Signature` also accepts legacy base58 signatures (with or without key type prefix) for backward compatibility.
+`near.signMessage` and `verifyNep413Signature` support Ed25519, Secp256k1, and ML-DSA-65 keys. `near.signMessage` returns a base64-encoded signature as specified in NEP-413; `verifyNep413Signature` also accepts base58 signatures (with matching key type prefix or unprefixed) for backward compatibility.

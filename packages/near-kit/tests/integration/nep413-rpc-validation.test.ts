@@ -10,12 +10,20 @@ import { Near } from "../../src/core/near.js"
 import type { SignMessageParams } from "../../src/core/types.js"
 import { InMemoryKeyStore } from "../../src/keys/index.js"
 import { Sandbox } from "../../src/sandbox/index.js"
-import { Ed25519KeyPair, generateNonce } from "../../src/utils/index.js"
+import {
+  Ed25519KeyPair,
+  generateNonce,
+  MlDsa65KeyPair,
+  Secp256k1KeyPair,
+} from "../../src/utils/index.js"
 import { verifyNep413Signature } from "../../src/utils/nep413.js"
+
+const POST_QUANTUM_PROTOCOL_VERSION = 85
 
 let sandbox: Sandbox
 let near: Near
 let keyStore: InMemoryKeyStore
+let protocolVersion = 0
 
 beforeAll(async () => {
   sandbox = await Sandbox.start({ detached: false })
@@ -24,6 +32,7 @@ beforeAll(async () => {
     network: sandbox,
     keyStore,
   })
+  protocolVersion = (await near.getStatus()).protocol_version
   console.log(`✓ Sandbox started at ${sandbox.rpcUrl}`)
 }, 120000)
 
@@ -192,5 +201,68 @@ describe("NEP-413 Access Key Validation - Integration Tests", () => {
     })
 
     expect(isValid).toBe(false)
+  }, 60000)
+
+  test("should verify Secp256k1 signature when full access key exists for account", async () => {
+    const keyPair = Secp256k1KeyPair.fromRandom()
+    const accountId = `nep413-secp-${Date.now()}.${sandbox.rootAccount.id}`
+
+    await near
+      .transaction(sandbox.rootAccount.id)
+      .createAccount(accountId)
+      .addKey(keyPair.publicKey.toString(), { type: "fullAccess" })
+      .transfer(accountId, "1 NEAR")
+      .send()
+
+    const params: SignMessageParams = {
+      message: "Login with secp256k1",
+      recipient: "myapp.near",
+      nonce: generateNonce(),
+    }
+
+    const signedMessage = keyPair.signNep413Message(accountId, params)
+    expect(await verifyNep413Signature(signedMessage, params, { near })).toBe(
+      true,
+    )
+  }, 60000)
+
+  test("should verify ML-DSA-65 signature when full access key exists for account", async (ctx) => {
+    if (protocolVersion < POST_QUANTUM_PROTOCOL_VERSION) {
+      ctx.skip()
+      return
+    }
+
+    const fullAccessKey = MlDsa65KeyPair.fromRandom()
+    const functionCallKey = MlDsa65KeyPair.fromRandom()
+    const accountId = `nep413-mldsa-${Date.now()}.${sandbox.rootAccount.id}`
+
+    await near
+      .transaction(sandbox.rootAccount.id)
+      .createAccount(accountId)
+      .addKey(fullAccessKey.publicKey.toString(), { type: "fullAccess" })
+      .transfer(accountId, "1 NEAR")
+      .send()
+
+    await keyStore.add(accountId, fullAccessKey)
+    await near
+      .transaction(accountId)
+      .addKey(functionCallKey.publicKey.toString(), {
+        type: "functionCall",
+        receiverId: "some-contract.near",
+        methodNames: ["some_method"],
+      })
+      .send()
+
+    const params: SignMessageParams = {
+      message: "Login with ML-DSA-65",
+      recipient: "myapp.near",
+      nonce: generateNonce(),
+    }
+
+    const fullSigned = fullAccessKey.signNep413Message(accountId, params)
+    expect(await verifyNep413Signature(fullSigned, params, { near })).toBe(true)
+
+    const fcSigned = functionCallKey.signNep413Message(accountId, params)
+    expect(await verifyNep413Signature(fcSigned, params, { near })).toBe(false)
   }, 60000)
 })
