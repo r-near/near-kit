@@ -4,6 +4,7 @@ import {
   ExternalCallRefusedError,
   ExternalCallTimeoutError,
   GlobalContractNotFoundError,
+  InvalidNonceError,
   InvalidTransactionError,
   NearError,
   NetworkError,
@@ -377,9 +378,16 @@ export class RpcClient {
 
         lastError = nearError
 
-        // Check if we should retry
+        // Check if we should retry.
+        // A stale or equal nonce (txNonce <= akNonce) cannot become valid by
+        // retrying identical signed bytes; only a future strict nonce
+        // (txNonce > akNonce) can succeed once its predecessor lands.
+        const isStaleNonce =
+          lastError instanceof InvalidNonceError &&
+          lastError.txNonce <= lastError.akNonce
         const isRetryable =
           options?.retry !== false &&
+          !isStaleNonce &&
           "retryable" in lastError &&
           lastError.retryable
         const hasRetriesLeft = attempt + 1 < totalAttempts
