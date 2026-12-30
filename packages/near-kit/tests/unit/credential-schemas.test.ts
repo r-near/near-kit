@@ -59,13 +59,17 @@ describe("NearCliCredentialSchema", () => {
     expect(result.account_id).toBeUndefined()
   })
 
-  test("should fail on missing public_key", () => {
+  test("should parse credential without public_key", () => {
     const credential = {
       account_id: "example.testnet",
-      private_key: "ed25519:3D4c2v8K5x...",
+      private_key: "ml-dsa-65:7t9yn5gKtyA9EwqwGCHe6WeDdDhDQkRDVhASM7ZvRoum",
     }
 
-    expect(() => NearCliCredentialSchema.parse(credential)).toThrow()
+    const result = NearCliCredentialSchema.parse(credential)
+
+    expect(result.account_id).toBe("example.testnet")
+    expect(result.public_key).toBeUndefined()
+    expect(result.private_key).toBe(credential.private_key)
   })
 
   test("should fail on missing private_key", () => {
@@ -193,6 +197,19 @@ describe("parseCredentialFile", () => {
 
     expect(modernResult.private_key).toBe("ed25519:modern-key")
     expect(legacyResult.private_key).toBe("ed25519:legacy-key")
+  })
+
+  test("should parse modern format without public_key", () => {
+    const credential = {
+      account_id: "example.testnet",
+      private_key: "ml-dsa-65:7t9yn5gKtyA9EwqwGCHe6WeDdDhDQkRDVhASM7ZvRoum",
+    }
+
+    const result = parseCredentialFile(credential)
+
+    expect(result.account_id).toBe("example.testnet")
+    expect(result.public_key).toBeUndefined()
+    expect(result.private_key).toBe(credential.private_key)
   })
 
   test("should throw on invalid format", () => {
