@@ -2,7 +2,7 @@
  * Native OS keystore implementation using system credential storage
  */
 
-import type { KeyPair, KeyStore } from "../core/types.js"
+import { type KeyPair, type KeyStore, KeyType } from "../core/types.js"
 import { parseKey } from "../utils/key.js"
 import {
   type NearCliCredential,
@@ -100,10 +100,13 @@ export class NativeKeyStore implements KeyStore {
   ): Promise<void> {
     const entry = await this.getEntry(accountId)
 
-    // Store full key data as JSON
+    // Omit the ~2.6 KB ML-DSA-65 public key to stay under Windows Credential
+    // Manager's 2,560-byte UTF-16LE limit; get() derives it from private_key.
     const keyData: NearCliCredential = {
       account_id: accountId,
-      public_key: key.publicKey.toString(),
+      ...(key.publicKey.keyType === KeyType.ML_DSA_65
+        ? {}
+        : { public_key: key.publicKey.toString() }),
       private_key: key.secretKey,
     }
 

@@ -19,7 +19,7 @@
  * ## File Format
  * Each credential file contains:
  * - `account_id` (optional): Named account ID
- * - `public_key`: Public key in format "ed25519:Base58EncodedKey"
+ * - `public_key` (optional): Public key in format "ed25519:Base58EncodedKey"
  * - `private_key`: Private key in format "ed25519:Base58EncodedKey"
  * - `seed_phrase_hd_path` (optional): BIP32 derivation path (e.g., "m/44'/397'/0'")
  * - `master_seed_phrase` (optional): BIP39 seed phrase
@@ -56,10 +56,10 @@ export const NearCliCredentialSchema = z.object({
   account_id: z.string().optional(),
 
   /**
-   * Public key in NEAR format
+   * Public key in NEAR format (optional; derived from `private_key` when omitted)
    * @example "ed25519:8nFkHgRePSGD9UsK3Hx6nWKXGQ7Kd7k3k7k3k7k3k7k3"
    */
-  public_key: z.string(),
+  public_key: z.string().optional(),
 
   /**
    * Private key in NEAR format (note: uses "private_key", not "secret_key")

@@ -5,9 +5,16 @@
 import * as fs from "node:fs/promises"
 import * as os from "node:os"
 import * as path from "node:path"
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js"
+import { base58 } from "@scure/base"
 import { afterEach, beforeEach, describe, expect, test } from "vitest"
 import { FileKeyStore } from "../../src/keys/file-keystore.js"
-import { generateKey } from "../../src/utils/key.js"
+import {
+  generateKey,
+  MlDsa65KeyPair,
+  Secp256k1KeyPair,
+} from "../../src/utils/key.js"
+import { toPublicKeyHandle } from "../../src/utils/universal-state-init.js"
 
 // Helper to create a unique temporary directory for each test
 async function createTempDir(): Promise<string> {
@@ -376,6 +383,104 @@ describe("FileKeyStore - get() method", () => {
     expect(retrieved).toBeTruthy()
     expect(retrieved?.publicKey.toString()).toBe(key.publicKey.toString())
   })
+
+  test("should read multi-key format for ml-dsa-65-hash_, ml-dsa-65_, and secp256k1_", async () => {
+    const keyStore = new FileKeyStore(tempDir, "testnet")
+
+    // near-cli-rs style: ml-dsa-65-hash_<handle>.json with raw 4032-byte secret key
+    const seed = new Uint8Array(32).fill(5)
+    const rawSecret = ml_dsa65.keygen(seed).secretKey
+    const pqRaw = new MlDsa65KeyPair(rawSecret)
+    const pqHandle = toPublicKeyHandle(pqRaw.publicKey)
+      .toString()
+      .replace("ml-dsa-65-hash:", "")
+    const pqHashDir = path.join(tempDir, "testnet", "pq-hash.testnet")
+    await fs.mkdir(pqHashDir, { recursive: true })
+    await fs.writeFile(
+      path.join(pqHashDir, `ml-dsa-65-hash_${pqHandle}.json`),
+      JSON.stringify({
+        account_id: "pq-hash.testnet",
+        public_key: pqRaw.publicKey.toString(),
+        private_key: `ml-dsa-65:${base58.encode(rawSecret)}`,
+      }),
+    )
+
+    const pqSeed = MlDsa65KeyPair.fromRandom()
+    const pqDir = path.join(tempDir, "testnet", "pq-direct.testnet")
+    await fs.mkdir(pqDir, { recursive: true })
+    await fs.writeFile(
+      path.join(pqDir, "ml-dsa-65_key.json"),
+      JSON.stringify({
+        account_id: "pq-direct.testnet",
+        private_key: pqSeed.secretKey,
+      }),
+    )
+
+    const secp = Secp256k1KeyPair.fromRandom()
+    const secpDir = path.join(tempDir, "testnet", "secp.testnet")
+    await fs.mkdir(secpDir, { recursive: true })
+    await fs.writeFile(
+      path.join(
+        secpDir,
+        `secp256k1_${secp.publicKey.toString().split(":")[1]}.json`,
+      ),
+      JSON.stringify({
+        account_id: "secp.testnet",
+        public_key: secp.publicKey.toString(),
+        private_key: secp.secretKey,
+      }),
+    )
+
+    expect((await keyStore.get("pq-hash.testnet"))?.publicKey.toString()).toBe(
+      pqRaw.publicKey.toString(),
+    )
+    expect(
+      (await keyStore.get("pq-direct.testnet"))?.publicKey.toString(),
+    ).toBe(pqSeed.publicKey.toString())
+    expect((await keyStore.get("secp.testnet"))?.publicKey.toString()).toBe(
+      secp.publicKey.toString(),
+    )
+  })
+
+  test("should prefer ml-dsa-65-hash_ and ml-dsa-65_ over classical keys in multi-key dir", async () => {
+    const keyStore = new FileKeyStore(tempDir, "testnet")
+    const ed = generateKey()
+    const secp = Secp256k1KeyPair.fromRandom()
+    const pqDirect = MlDsa65KeyPair.fromRandom()
+    const pqHash = MlDsa65KeyPair.fromRandom()
+
+    const mixedDir = path.join(tempDir, "testnet", "mixed.testnet")
+    await fs.mkdir(mixedDir, { recursive: true })
+    await fs.writeFile(
+      path.join(mixedDir, "ed25519_aaa.json"),
+      JSON.stringify({
+        public_key: ed.publicKey.toString(),
+        private_key: ed.secretKey,
+      }),
+    )
+    await fs.writeFile(
+      path.join(mixedDir, "secp256k1_aaa.json"),
+      JSON.stringify({
+        public_key: secp.publicKey.toString(),
+        private_key: secp.secretKey,
+      }),
+    )
+    await fs.writeFile(
+      path.join(mixedDir, "ml-dsa-65_zzz.json"),
+      JSON.stringify({ private_key: pqDirect.secretKey }),
+    )
+    expect((await keyStore.get("mixed.testnet"))?.publicKey.toString()).toBe(
+      pqDirect.publicKey.toString(),
+    )
+
+    await fs.writeFile(
+      path.join(mixedDir, "ml-dsa-65-hash_zzz.json"),
+      JSON.stringify({ private_key: pqHash.secretKey }),
+    )
+    expect((await keyStore.get("mixed.testnet"))?.publicKey.toString()).toBe(
+      pqHash.publicKey.toString(),
+    )
+  })
 })
 
 describe("FileKeyStore - remove() method", () => {
@@ -622,5 +727,27 @@ describe("FileKeyStore - list() method", () => {
 
     expect(accounts).toContain("valid.testnet")
     expect(accounts).not.toContain("empty.testnet")
+  })
+
+  test("should list multi-key directories with ml-dsa-65-hash_, ml-dsa-65_, and secp256k1_ files", async () => {
+    const keyStore = new FileKeyStore(tempDir, "testnet")
+    const entries = [
+      ["pq-hash.testnet", "ml-dsa-65-hash_abc.json"],
+      ["pq-direct.testnet", "ml-dsa-65_abc.json"],
+      ["secp.testnet", "secp256k1_abc.json"],
+    ] as const
+
+    for (const [account, filename] of entries) {
+      const dir = path.join(tempDir, "testnet", account)
+      await fs.mkdir(dir, { recursive: true })
+      await fs.writeFile(path.join(dir, filename), "{}")
+    }
+
+    const accounts = await keyStore.list()
+    expect(accounts).toEqual([
+      "pq-direct.testnet",
+      "pq-hash.testnet",
+      "secp.testnet",
+    ])
   })
 })

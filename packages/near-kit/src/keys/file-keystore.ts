@@ -9,6 +9,33 @@ import {
   parseCredentialFile,
 } from "./credential-schemas.js"
 
+// Ordered by preference when an account directory holds multiple keys (PQ first).
+const MULTI_KEY_PREFIXES = [
+  "ml-dsa-65-hash_",
+  "ml-dsa-65_",
+  "ed25519_",
+  "secp256k1_",
+] as const
+
+function isMultiKeyFile(file: string): boolean {
+  return (
+    file.endsWith(".json") &&
+    MULTI_KEY_PREFIXES.some((prefix) => file.startsWith(prefix))
+  )
+}
+
+function selectMultiKeyFile(files: string[]): string | undefined {
+  for (const prefix of MULTI_KEY_PREFIXES) {
+    const [first] = files
+      .filter((file) => file.startsWith(prefix) && file.endsWith(".json"))
+      .sort()
+    if (first) {
+      return first
+    }
+  }
+  return undefined
+}
+
 /**
  * File-based key store compatible with NEAR CLI format.
  *
@@ -23,6 +50,7 @@ import {
  *   ├── testnet/
  *   │   ├── account.testnet.json
  *   │   └── account.testnet/              # Multi-key format (read-only)
+ *   │       ├── ml-dsa-65-hash_Handle.json
  *   │       └── ed25519_PublicKey.json
  *   └── implicit/
  *       └── accountId.json
@@ -31,7 +59,7 @@ import {
  * ## Features
  * - Compatible with near-cli and near-cli-rs
  * - Supports network subdirectories (mainnet, testnet, etc.)
- * - Reads multi-key format (account.near/ed25519_*.json)
+ * - Reads multi-key format (ml-dsa-65-hash_*, ml-dsa-65_*, ed25519_*, secp256k1_*)
  * - Writes simple format (account.near.json)
  * - Preserves optional seed phrase fields
  *
@@ -154,7 +182,7 @@ export class FileKeyStore implements KeyStore {
    *
    * Attempts to read in this order:
    * 1. Simple format: {network}/{accountId}.json
-   * 2. Multi-key format: {network}/{accountId}/ed25519_*.json (first match)
+   * 2. Multi-key format: {network}/{accountId}/{prefix}_*.json (prefers ML-DSA-65)
    *
    * @param accountId - NEAR account ID
    * @returns Key pair if found, null otherwise
@@ -187,7 +215,7 @@ export class FileKeyStore implements KeyStore {
 
   /**
    * Try to read from multi-key directory format.
-   * Format: `{network}/{accountId}/ed25519_*.json`.
+   * Matches `ml-dsa-65-hash_*.json`, `ml-dsa-65_*.json`, `ed25519_*.json`, and `secp256k1_*.json`.
    * @internal
    */
   private async getFromMultiKeyDir(accountId: string): Promise<KeyPair | null> {
@@ -201,13 +229,8 @@ export class FileKeyStore implements KeyStore {
         return null
       }
 
-      // Read all files in the directory
       const files = await fs.readdir(multiKeyDir)
-
-      // Find first ed25519 key file
-      const keyFile = files.find(
-        (file: string) => file.startsWith("ed25519_") && file.endsWith(".json"),
-      )
+      const keyFile = selectMultiKeyFile(files)
       if (!keyFile) {
         return null
       }
@@ -282,10 +305,7 @@ export class FileKeyStore implements KeyStore {
           const dirPath = `${networkPath}/${entry.name}`
           try {
             const files = await fs.readdir(dirPath)
-            const hasKeyFiles = files.some(
-              (file: string) =>
-                file.startsWith("ed25519_") && file.endsWith(".json"),
-            )
+            const hasKeyFiles = files.some(isMultiKeyFile)
             if (hasKeyFiles) {
               accountIds.add(entry.name)
             }
